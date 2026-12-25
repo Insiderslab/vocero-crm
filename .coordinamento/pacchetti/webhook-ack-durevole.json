@@ -5,9 +5,13 @@
   "branch": "claude/webhook-ack-durevole",
   "file": [
     "src/server/channels/core/webhook.ts",
+    "src/app/api/webhooks/[channel]/[webhookToken]/route.ts",
+    "src/server/inbox/coexistence.ts",
+    "src/server/channels/core/ingest.ts",
+    "src/server/channels/core/transient-error.ts",
     "tests/golden/webhook-durability.golden.test.ts",
     "docs/lavoro/2026-12-25-webhook-ack-durevole.md"
   ],
-  "stato": "in-corso",
+  "stato": "in-revisione",
   "aggiornato": "2026-12-25"
 }

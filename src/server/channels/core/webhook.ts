@@ -1,6 +1,6 @@
-import { after } from "next/server";
 import { isValidWebhookToken, readBodyCapped } from "@/server/inbox/webhook";
 import { processInboundEvents } from "@/server/channels/core/ingest";
+import { isTransientStoreError } from "@/server/channels/core/transient-error";
 import { channelRegistry, type ChannelLookup } from "@/server/channels/registry";
 
 /**
@@ -14,7 +14,15 @@ import { channelRegistry, type ChannelLookup } from "@/server/channels/registry"
  *   4. body crudo con tope de 5 MB (413) ANTES del HMAC;
  *   5. firma sobre los bytes crudos → 401;
  *   6. JSON protegido: ilegible → 200 sin efectos (Meta reintenta y desactiva);
- *   7. 200 `{"received":true}` y el trabajo en `after()`: parse → eventos en orden.
+ *   7. parse → eventos en orden, GUARDADOS ANTES de responder: 200
+ *      `{"received":true}` solo con el evento ya procesado. Si la BD no está
+ *      disponible en ese momento (error transitorio: conexión, arranque o
+ *      parada, lock, deadlock) → 500 y Meta lo reentrega; la reentrega es
+ *      segura por la idempotencia del ID externo (`wa_message_id`). Un error
+ *      permanente (datos que nunca entrarán) sigue respondiendo 200 con el
+ *      error en el log: reintentarlo no lo arreglaría.
+ *      Antes todo iba en `after()` tras el 200: un fallo transitorio o un
+ *      reinicio perdían el mensaje para siempre, porque Meta ya no reintentaba.
  *
  * `lookup` es inyectable para los tests (adaptador falso); la app usa el registro.
  */
@@ -83,13 +91,17 @@ export async function handleChannelWebhookPost(
     return Response.json({ received: true });
   }
 
-  after(async () => {
-    try {
-      await processInboundEvents(registration, adapter.webhook.parse(payload));
-    } catch (err) {
-      console.error("[webhook] error procesando payload:", err);
+  try {
+    await processInboundEvents(registration, adapter.webhook.parse(payload));
+  } catch (err) {
+    if (isTransientStoreError(err)) {
+      // Sin 2xx Meta reentrega el evento; lo ya guardado no se duplica.
+      console.error("[webhook] BD no disponible: evento no procesado del todo, 500 para que Meta lo reentregue:", err);
+      return new Response(null, { status: 500 });
     }
-  });
+    console.error("[webhook] error procesando payload:", err);
+  }
 
   return Response.json({ received: true });
 }
+

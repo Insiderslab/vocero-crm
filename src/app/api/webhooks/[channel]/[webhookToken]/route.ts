@@ -7,7 +7,7 @@ import { handleChannelWebhook } from "@/server/channels/core/webhook";
  * y en el `override_callback_uri` de Wapi). Slug desconocido → 404.
  *
  * Todo el orden de controles (slug → token → configuración → tope → firma →
- * JSON → 200 + after) está en el núcleo (`handleChannelWebhook`), igual para
+ * JSON → eventos guardados → 200, o 5xx si la BD no estaba disponible) está en el núcleo (`handleChannelWebhook`), igual para
  * cada canal; aquí solo se pasa el slug.
  */
 export const dynamic = "force-dynamic";

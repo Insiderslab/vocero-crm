@@ -18,6 +18,7 @@ import {
 import { applyStatusUpdate } from "@/server/channels/core/status";
 import { applyTemplateStatus } from "@/server/channels/core/templates";
 import { serializeMessage } from "@/server/channels/core/serialize";
+import { isTransientStoreError } from "@/server/channels/core/transient-error";
 import type { ChannelRegistration } from "@/server/channels/registry";
 import type {
   ChannelKind,
@@ -412,9 +413,10 @@ function refLabel(ref: ExternalAccountRef): string {
 }
 
 /**
- * Procesa, EN ORDEN, los eventos de un webhook ya autenticado. Un error de
- * ingesta corta el resto del lote (como hoy: el webhook ya respondió 200 y el
- * error queda en el log); un eco malformado no (edge case del spec 008).
+ * Procesa, EN ORDEN, los eventos de un webhook ya autenticado, ANTES de que el
+ * webhook responda. Un error de ingesta corta el resto del lote y sube al
+ * webhook (5xx si la BD no estaba disponible, para que Meta reentregue; 200 y
+ * log si es permanente); un eco malformado no corta nada (edge case del spec 008).
  */
 export async function processInboundEvents(
   registration: ChannelRegistration,
@@ -509,6 +511,8 @@ export async function processInboundEvents(
           content: event.content,
         });
       } catch (err) {
+        // BD no disponible: al webhook, que responde 5xx y Meta reentrega el eco.
+        if (isTransientStoreError(err)) throw err;
         // Un eco malformado jamás tumba el webhook (edge case del spec).
         console.error(`[webhook] error procesando echo ${event.externalMessageId}:`, err);
       }

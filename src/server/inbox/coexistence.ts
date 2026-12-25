@@ -11,6 +11,7 @@ import {
 import type { HistoryMessage, WebhookValue } from "@/server/inbox/webhook";
 import { getOrCreateContactByIdentity } from "@/server/inbox/identity";
 import { getOrCreateConversation } from "@/server/inbox/ingest";
+import { isTransientStoreError } from "@/server/channels/core/transient-error";
 
 /**
  * 009 — Coexistence: el número sigue en la app WhatsApp Business del teléfono
@@ -248,6 +249,9 @@ export async function processHistoryValue(value: WebhookValue): Promise<void> {
         data: { conversation: { id: conversation.id, historyImported: true } },
       });
     } catch (err) {
+      // BD no disponible: al webhook (5xx), Meta reentrega el bloque; la
+      // importación es idempotente por el ID del mensaje.
+      if (isTransientStoreError(err)) throw err;
       // Un hilo malformado jamás tumba el resto del bloque.
       console.error(`[webhook] error importando historial de un hilo:`, err);
     }
@@ -369,6 +373,8 @@ export async function processStateSyncValue(
       }
       applied += batch.length;
     } catch (err) {
+      // BD no disponible: al webhook (5xx), Meta reentrega; el upsert es idempotente.
+      if (isTransientStoreError(err)) throw err;
       console.error("[webhook] error aplicando agenda de la app:", err);
     }
   }
