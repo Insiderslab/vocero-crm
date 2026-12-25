@@ -6,7 +6,6 @@
   "file": [
     "src/server/channels/core/webhook.ts",
     "tests/golden/webhook-durability.golden.test.ts",
-    "tests/unit/channels/webhook-route.test.ts",
     "docs/lavoro/2026-12-25-webhook-ack-durevole.md"
   ],
   "stato": "in-corso",
