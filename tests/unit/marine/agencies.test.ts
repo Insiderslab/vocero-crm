@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { formatMinor, ingestAgencies, parseMinor, prospectDraft, simulateGate, tourCommission } from "../../../src/lib/marine/agencies";
 
 describe("laboratorio de agencias local", () => {
+  it("una ruta mal codificada no bloquea la siguiente URL válida", () => {
+    const batch = ingestAgencies("https://example.com/%zz\nhttps://example.com/morrocoy", "org");
+    expect(batch.errors).toHaveLength(1);
+    expect(batch.rows.map(row => row.host)).toEqual(["example.com"]);
+  });
   it("normaliza dominios y conserva exclusiones al deduplicar", () => {
     const first = ingestAgencies("https://WWW.example.com./morrocoy/full-day", "org-a");
     expect(first.rows[0]).toMatchObject({ host: "example.com", morrocoy: false, fullDay: false, hints: ["Morrocoy", "Full day"] });

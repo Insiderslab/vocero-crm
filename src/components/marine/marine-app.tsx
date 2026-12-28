@@ -43,6 +43,7 @@ export function MarineApp({ view = "legacy" }: { view?: "legacy" | "crm" | "crew
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(true);
+  const [delayed, setDelayed] = useState(false);
   const [detailLoading, setDetailLoading] = useState(true);
   const [code, setCode] = useState("");
   const [personQuery, setPersonQuery] = useState("");
@@ -77,7 +78,7 @@ export function MarineApp({ view = "legacy" }: { view?: "legacy" | "crm" | "crew
       const body = await response.json();
       if (version !== refreshVersion.current) return;
       if (!response.ok) throw new Error(body.message || body.error?.message || "No se pudo cargar la información.");
-      setData(body as ApiState); setSelectedId(tripId || body.trip?.id || body.trips?.[0]?.id || ""); setConnected(true); setError(""); setDetailLoading(false);
+      setData(body as ApiState); setSelectedId(tripId || body.trip?.id || body.trips?.[0]?.id || ""); setConnected(true); setDelayed(false); setError(""); setDetailLoading(false);
     } catch (e) { if (e instanceof DOMException && e.name === "AbortError") return; if (version === refreshVersion.current) { setConnected(false); setError(e instanceof TypeError || e instanceof SyntaxError ? "No pudimos actualizar la información. Pulsa Actualizar para volver a cargarla." : errorText(e)); setDetailLoading(false); } }
   }, [session]);
   useEffect(() => { void refresh(selectedId || undefined); }, [refresh, selectedId]);
@@ -85,16 +86,50 @@ export function MarineApp({ view = "legacy" }: { view?: "legacy" | "crm" | "crew
   useEffect(() => {
     if (view !== "crew" || !selectedId || !trip || navigationDisabled || scanOpen ||
         (tab !== "Hoy" && tab !== "Detalles") || error || operationsDisabled) return;
-    const update = () => {
-      if (document.visibilityState === "visible" && navigator.onLine &&
-          !mutationInFlight.current && !pendingMutation.current && !offlineFlagInFlight.current) {
-        void refresh(selectedId);
+    let disposed = false;
+    let timer: number, failures = 0, running = false;
+    let controller: AbortController | undefined;
+    const update = async () => {
+      if (running || disposed) return;
+      window.clearTimeout(timer);
+      running = true;
+      const version = refreshVersion.current;
+      const stale = () => disposed || version !== refreshVersion.current ||
+        mutationInFlight.current || pendingMutation.current || offlineFlagInFlight.current;
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 15000);
+      try {
+        if (document.visibilityState !== "visible" || !navigator.onLine || stale()) return;
+        const response = await fetch("/api/marine?" + new URLSearchParams({tripId:selectedId}), {
+          cache:"no-store", signal:controller.signal,
+        });
+        if (stale()) return;
+        if (response.status === 401 || response.status === 403) {
+          setData(null); setConnected(false); setError("Acceso caducado. Vuelve a iniciar sesión."); return;
+        }
+        if (!response.ok) throw new Error();
+        const body: ApiState = await response.json();
+        if (stale()) return;
+        if (body.organizationId !== data?.organizationId || body.trip?.id !== selectedId) {
+          setData(null); setConnected(false); setError("El tour ya no está disponible. Actualiza la lista."); return;
+        }
+        setData(body); setDelayed(false); failures = 0;
+      } catch {
+        if (stale()) return;
+        setDelayed(true);
+        if (++failures >= 3) {
+          setConnected(false); setError("No se pudo actualizar el tour. Comprueba la conexión y pulsa Actualizar.");
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        running = false;
+        if (!disposed) timer = window.setTimeout(update, failures ? Math.min(60000, 10000 * 2 ** (failures-1)) : 60000);
       }
     };
-    const timer = window.setInterval(update, 60000);
+    timer = window.setTimeout(update, 60000);
     document.addEventListener("visibilitychange", update);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", update); };
-  }, [view, selectedId, trip, navigationDisabled, scanOpen, tab, error, operationsDisabled, refresh]);
+    return () => { disposed = true; controller?.abort(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", update); };
+  }, [view, selectedId, trip, navigationDisabled, scanOpen, tab, error, operationsDisabled, data?.organizationId]);
   useEffect(() => { if (!data?.organizationId || !selectedId) return; const key = `marine-offline:${data.organizationId}:${selectedId}`; setOfflineMarker(localStorage.getItem(key) || ""); }, [data?.organizationId, selectedId]);
   useEffect(() => { const online = () => { setConnected(true); void refresh(selectedId || undefined); }; const offline = () => { setConnected(false); if (data?.organizationId && selectedId && ["boarding", "underway"].includes(data.trip?.status || "")) { const value = `Sin conexión durante el paseo · ${new Date().toISOString()}`; localStorage.setItem(`marine-offline:${data.organizationId}:${selectedId}`, value); setOfflineMarker(value); } }; window.addEventListener("online", online); window.addEventListener("offline", offline); return () => { window.removeEventListener("online", online); window.removeEventListener("offline", offline); }; }, [refresh, selectedId, data?.organizationId, data?.trip?.status]);
   const flagOfflineReview = useCallback(async () => {
@@ -158,6 +193,9 @@ export function MarineApp({ view = "legacy" }: { view?: "legacy" | "crm" | "crew
   return <main className="min-h-screen bg-slate-50 pb-24 text-slate-950"><style jsx global>{`@page{margin:14mm}@media print{body *{visibility:hidden!important}.marine-print-scope,.marine-print-scope *{visibility:visible!important}.marine-print-scope{position:absolute!important;inset:0!important;width:100%!important;margin:0!important;border:0!important;box-shadow:none!important}.marine-print-scope li{break-inside:avoid;border-bottom:1px solid #cbd5e1;padding:8px 0}.marine-print-scope button,.marine-print-scope input,.marine-no-print{display:none!important}}`}</style>
     <header className="sticky top-0 z-10 border-b bg-white px-4 py-3"><div className="mx-auto flex max-w-3xl items-center justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wide text-sky-800">La Bambola · Morrocoy</p><h1 className="text-xl font-bold">{isAdmin && adminView ? "Calendario y tours" : "Tripulación"}</h1>{isAdmin && <p className="text-sm font-semibold">Administración</p>}</div><span className={`rounded-full px-3 py-2 text-sm font-semibold ${connected ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-950"}`}>{connected ? "Con conexión" : "Sin conexión · solo lectura"}</span></div></header>
     <div className="mx-auto max-w-3xl space-y-4 p-4">
+      {delayed && connected && !error && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-950">Datos sin actualizar. Reintentando…</p>}
+      {!connected && !error && <button className={secondaryClass} disabled={navigationDisabled}
+        onClick={() => void refresh(selectedId || undefined)}>Actualizar</button>}
       {error && <div role="alert" className="rounded-xl bg-red-50 p-4 text-base text-red-900">{error}{canRetry && pendingMutation.current && <button className={`${buttonClass} ml-2`} onClick={() => void retryMutation()}>Reintentar misma operación</button>}<button className={`${secondaryClass} ml-2`} disabled={navigationDisabled} onClick={() => { if (!navigationDisabled) void refresh(selectedId || undefined); }}>Actualizar</button><button className="ml-3 underline" disabled={Boolean(pendingMutation.current)} onClick={() => setError("")}>Cerrar</button></div>}
       {view === "crew" && <button className={`${secondaryClass} w-full`} disabled={navigationDisabled} onClick={() => setTab("Calendario")}>Calendario</button>}
       {view === "crew" && tab === "Calendario" && <AdminPanels trips={data?.trips || []} initialPanel="Calendario" calendarOnly navigationDisabled={navigationDisabled} onOpenTrip={(id) => { if (!navigationDisabled) { selectTrip(id); setTab("Hoy"); } }} onOperations={() => { if (!navigationDisabled) setTab("Hoy"); }} onAdministration={() => { if (!navigationDisabled) setTab("Detalles"); }} />}
@@ -219,7 +257,7 @@ function CreateTrip({ onCreate, busy, initialDate }: { onCreate: (fields: Record
 }
 function ServiceRequest({ disabled, onSubmit }: { disabled: boolean; onSubmit: (label: string, quantity: number) => Promise<boolean> }) { const [label, setLabel] = useState(""); const [quantity, setQuantity] = useState("1"); return <form className="mt-4 space-y-2 border-t pt-4" onSubmit={async (e) => { e.preventDefault(); if (disabled) return; await submitMarineDraft(() => onSubmit(label.trim(), Number(quantity)), () => { setLabel(""); setQuantity("1"); }); }}><h3 className="font-bold">Pedir un servicio</h3><fieldset disabled={disabled} className="space-y-2"><label className="block">Qué necesitas<input className={inputClass} placeholder="Ej. agua, chaleco" value={label} onChange={(e) => setLabel(e.target.value)} minLength={2} maxLength={160} required /></label><div className="flex gap-2"><label className="block flex-1">Cantidad<input className={inputClass} type="number" min="1" max="130" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></label><button className={buttonClass}>Añadir</button></div></fieldset></form>; }
 function ExtraForm({ trip, team, busy, command }: { trip: MarineTripView; team: MarineTeamMember[]; busy: boolean; command: (action: string, fields?: Record<string, unknown>, confirmation?: string) => Promise<boolean> }) {
-  const emptyService = { label: "", serviceKind: "", bookingId: "", quantity: "1", unitAmount: "0", currency: "USD", assignedMemberId: "" };
+  const emptyService = { label: "", serviceKind: "", bookingId: "", quantity: "1", unitAmount: "", currency: "USD", assignedMemberId: "" };
   const [service, setService] = useState(emptyService);
   const confirmed = trip.bookings.filter(b => b.status === "confirmed");
   const invalidBooking = !!service.bookingId && !confirmed.some(b=>b.id === service.bookingId);
@@ -227,7 +265,7 @@ function ExtraForm({ trip, team, busy, command }: { trip: MarineTripView; team: 
   return (
     <form className={panelClass} onSubmit={async (e) => {
       e.preventDefault();
-      if (busy || invalidBooking || invalidMember) return;
+      if (busy || invalidBooking || invalidMember || !service.unitAmount.trim()) return;
       await command("addService", {
         ...(service.serviceKind ? {serviceKind: service.serviceKind} : {label: service.label.trim()}),
         ...(service.bookingId ? {bookingId: service.bookingId} : {}),
@@ -239,7 +277,12 @@ function ExtraForm({ trip, team, busy, command }: { trip: MarineTripView; team: 
       <fieldset className="space-y-3" disabled={busy || ["completed","cancelled"].includes(trip.status)}>
       <h3 className="text-lg font-bold">Agregar extra o servicio</h3>
       <label className="block">Para quién
-        <select className={inputClass} value={service.bookingId} onChange={e=>setService({...service,bookingId:e.target.value})}>
+        <select className={inputClass} value={service.bookingId} onChange={e=>{
+          const bookingId=e.target.value;
+          const booking=confirmed.find(b=>b.id===bookingId);
+          const currency=booking && "currency" in booking ? booking.currency : service.currency;
+          setService({...service,bookingId,currency,unitAmount:currency===service.currency ? service.unitAmount : ""});
+        }}>
           <option value="">Todo el tour</option>
           {invalidBooking && <option disabled value={service.bookingId}>Reserva no disponible</option>}
           {confirmed.map(b=><option key={b.id} value={b.id}>{b.reference} · {b.customerName} · {b.seats} pers.</option>)}
@@ -252,7 +295,7 @@ function ExtraForm({ trip, team, busy, command }: { trip: MarineTripView; team: 
       </div>
       {!service.serviceKind && <label className="block">Nombre del servicio<input className={inputClass} required minLength={2} maxLength={120} value={service.label} onChange={e=>setService({...service,label:e.target.value})} /></label>}
       {(invalidBooking || invalidMember) && <p role="alert">La reserva o el responsable ya no está disponible. Vuelve a elegir.</p>}
-      <div className="grid grid-cols-2 gap-2"><label className="block">{service.serviceKind === "paella" ? "Porciones" : service.serviceKind === "attention" ? "Personas" : "Cantidad"}<input required className={inputClass} type="number" min="1" max="130" value={service.quantity} onChange={(e) => setService({ ...service, quantity: e.target.value })} /></label><label className="block">Precio unitario ({service.currency})<input className={inputClass} aria-label="Precio unitario" type="text" inputMode="decimal" pattern="[0-9]{1,8}([.,][0-9]{1,2})?" placeholder="Ej. 5,00" value={service.unitAmount} onChange={(e) => setService({ ...service, unitAmount: e.target.value })} /></label></div><label className="block">Responsable<select className={inputClass} value={service.assignedMemberId} onChange={(e) => setService({ ...service, assignedMemberId: e.target.value })}>{invalidMember && <option disabled value={service.assignedMemberId}>Ya no disponible</option>}<option value="">Sin asignar</option>{team.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><label className="block">Moneda del extra<select className={inputClass} value={service.currency} onChange={(e) => setService({ ...service, currency: e.target.value })}><option>USD</option><option>VES</option></select></label><button className={buttonClass} disabled={invalidBooking || invalidMember}>Agregar servicio</button></fieldset></form>
+      <div className="grid grid-cols-2 gap-2"><label className="block">{service.serviceKind === "paella" ? "Porciones" : service.serviceKind === "attention" ? "Personas" : "Cantidad"}<input required className={inputClass} type="number" min="1" max="130" value={service.quantity} onChange={(e) => setService({ ...service, quantity: e.target.value })} /></label><label className="block">Precio unitario ({service.currency})<input className={inputClass} aria-label="Precio unitario" required type="text" inputMode="decimal" pattern="[0-9]{1,8}([.,][0-9]{1,2})?" placeholder="0 si es gratis" value={service.unitAmount} onChange={(e) => setService({ ...service, unitAmount: e.target.value })} /></label></div><label className="block">Responsable<select className={inputClass} value={service.assignedMemberId} onChange={(e) => setService({ ...service, assignedMemberId: e.target.value })}>{invalidMember && <option disabled value={service.assignedMemberId}>Ya no disponible</option>}<option value="">Sin asignar</option>{team.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label><label className="block">Moneda del extra<select className={inputClass} value={service.currency} onChange={(e) => setService({ ...service, currency: e.target.value, unitAmount: "" })}><option>USD</option><option>VES</option></select></label><button className={buttonClass} disabled={invalidBooking || invalidMember}>Agregar servicio</button></fieldset></form>
   );
 }
 function AdminPanel({ receipt, trip, team, busy, command }: { receipt: string; trip: MarineTripView; team: MarineTeamMember[]; busy: boolean; command: (action: string, fields?: Record<string, unknown>, confirmation?: string) => Promise<boolean> }) {

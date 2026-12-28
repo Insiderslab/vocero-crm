@@ -15,8 +15,8 @@ export function ingestAgencies(input: string, organizationId: string, previous: 
       // Public DNS names only. Reject IP literals, credentials and nonstandard ports.
       if (url.protocol !== "https:" || url.username || url.password || url.port || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(host) || host.includes("..") || /\.(localhost|local|internal|test|invalid)$/.test(host)) throw Error();
       if (seen.has(key(host))) { errors.push(`Línea ${i + 1} · dominio duplicado: ${host}`); continue; }
-      seen.add(key(host));
       const hint = decodeURIComponent(url.pathname).toLowerCase();
+      seen.add(key(host));
       const morrocoy = hint.includes("morrocoy"), b2b = /b2b|agencia|grupo/.test(hint), fullDay = /full.?day|dia completo|día completo/.test(hint);
       rows.push({ host, url: url.href, name: host, morrocoy: false, b2b: false, fullDay: false, hints: [...(morrocoy ? ["Morrocoy"] : []), ...(b2b ? ["B2B"] : []), ...(fullDay ? ["Full day"] : [])], reason: "", objection: "", excluded: false });
     } catch { errors.push(`Línea ${i + 1} · URL HTTPS pública no válida.`); }

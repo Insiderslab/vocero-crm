@@ -3,6 +3,7 @@ import { isServiceActive, SERVICE_LABELS } from "@/lib/marine/guardia";
 import { parseMarineCommand } from "@/lib/marine/validation";
 import { executeMarine, readMemberBrief, readMarine } from "@/server/marine/repository";
 import { projectTrip } from "@/server/marine/projection";
+import { prepareTasks } from "@/components/marine/crew-tasks";
 import type { MarineTrip } from "@/lib/marine/types";
 const db = vi.hoisted(() => ({ sql: vi.fn(), tx: vi.fn() }));
 vi.mock("@/lib/db", () => ({ getSql: () => db.sql }));
@@ -29,6 +30,16 @@ describe("guardia",()=>{
  expect(parseMarineCommand({...base,action:"addService",quantity:2}).success).toBe(false);
  const t=trip(); t.payload.services.push({...t.payload.services[0]!,id:"preset",serviceKind:"paella",label:SERVICE_LABELS.paella});
  const view=projectTrip(t,"member"); expect(view.services[1]?.serviceKind).toBe("paella"); expect(view.services[1]).not.toHaveProperty("unitAmountMinor");
+ });
+ it("carries a confirmed booking into the crew task list, then excludes it after cancellation",()=>{
+   const t=trip();
+   t.payload.services.push({...t.payload.services[0]!,id:"preset",serviceKind:"paella",label:SERVICE_LABELS.paella,
+     bookingId:"confirmed",quantity:2,assignedMemberId:"m"});
+   const view=()=>prepareTasks({trip:projectTrip(t,"member"),team:[{id:"m",name:"Cocina"}],currentMemberId:"m"},"Mis tareas");
+   expect(view().totals.paella).toBe(2);
+   t.payload.bookings[0]!.status="cancelled";
+   expect(view().totals.paella).toBe(0);
+   expect(view().open).toHaveLength(0);
  });
  it("rejects direct additions and changes on suspended bookings for admin and crew",async()=>{
  for(const [role,action] of [["admin","addService"],["member","addServiceRequest"]] as const){
