@@ -5,6 +5,7 @@
   "branch": "codex/bambola-arm",
   "file": [
     "specs/017-marine-arm/",
+    "docs/lavoro/2026-12-29-marine-guardia.md",
     "deploy/marine/",
     "scripts/marine-release-pack.mjs",
     "src/app/nautica/",
@@ -39,6 +40,6 @@
     "src/app/(app)/inbox/page.tsx"
   ],
   "stato": "in-corso",
-  "aggiornato": "2026-11-02",
+  "aggiornato": "2026-12-29",
   "note": "Owner assignment 2026-11-02 in chat: SÃ¬, coordina tu lâ€™integrazione La Bambola. Codex coordinates shared CRM files on this branch only, preserves Claude listening-mode edits; no Hair changes. Broad remote ownership overlaps remain visible; checker is not modified. See specs/017-marine-arm/crm-recovery-ownership.json. Full pre-code EGM and separate security review required."
 }
