@@ -1,11 +1,12 @@
+import type { ServiceKind } from "./guardia";
 import type { EncryptedValue } from "@/lib/crypto";
 export type MarineRole="owner"|"admin"|"member"; export type TripMode="public"|"private"; export type TripStatus="planned"|"boarding"|"underway"|"completed"|"cancelled"; export type BookingStatus="confirmed"|"waitlist"|"cancelled"; export type Movement="awaiting"|"aboard"|"away"|"deboarded"; export type ServiceStatus="pending"|"doing"|"done"|"cancelled"; export type Currency="USD"|"VES"; export type DocumentType="cedula"|"passport"|"other"|"representative";
 export interface MarineBooking{id:string;reference:string;customerName:string;customerPhone:string;seats:number;status:BookingStatus;agency:string;totalMinor:number;currency:Currency;createdAt:string}
 export interface MarinePassenger{id:string;bookingId:string;name:string;documentType:DocumentType|"";documentEncrypted:EncryptedValue|null;documentMasked:string;phone:string;email:string;registered:boolean;minor:boolean;representativeName:string;movement:Movement;registrationEncrypted:EncryptedValue|null;registrationHash:string|null;ticketEncrypted:EncryptedValue|null;ticketHash:string|null;registeredAt:string|null;marketingOptIn:boolean}
 export interface MarineTeamMember{id:string;name:string}
 export interface MarineServiceAssignment{label:string;verified:boolean}
-export interface MarineService{id:string;bookingId:string|null;label:string;quantity:number;status:ServiceStatus;assignedTo:string;assignedMemberId?:string|null;unitAmountMinor:number;currency:Currency;createdAt:string}
-export type CrewService=Pick<MarineService,"id"|"bookingId"|"label"|"quantity"|"status"|"assignedTo"|"assignedMemberId"|"createdAt">;
+export interface MarineService{id:string;bookingId:string|null;label:string;serviceKind?:ServiceKind;quantity:number;status:ServiceStatus;assignedTo:string;assignedMemberId?:string|null;unitAmountMinor:number;currency:Currency;createdAt:string}
+export type CrewService=Pick<MarineService,"id"|"bookingId"|"label"|"serviceKind"|"quantity"|"status"|"assignedTo"|"assignedMemberId"|"createdAt">;
 export interface MarinePayment{id:string;bookingId:string;amountMinor:number;currency:Currency;method:string;reference:string;createdAt:string;actorId:string} export interface MarineCost{id:string;label:string;amountMinor:number;currency:Currency;createdAt:string;actorId:string} export interface MarineIncident{id:string;text:string;createdAt:string;actorId:string}
 export interface MarinePayload{schemaVersion:1;bookings:MarineBooking[];passengers:MarinePassenger[];services:MarineService[];payments:MarinePayment[];costs:MarineCost[];incidents:MarineIncident[];reconciliationRequired:boolean;reconciliationNote:string;cancellationReason?:string}
 export interface MarineTrip{id:string;organizationId:string;title:string;startAt:string;endAt:string;mode:TripMode;capacity:number;status:TripStatus;revision:number;payload:MarinePayload;createdAt:string;updatedAt:string}

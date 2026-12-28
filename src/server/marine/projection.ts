@@ -176,7 +176,7 @@ export function projectTrip(trip: MarineTrip, role: MarineRole): MarineTripView 
       ? trip.payload.passengers.map((passenger) => projectAdminPassenger(trip, passenger, getEnv().APP_BASE_URL))
       : trip.payload.passengers.map(toCrewPassenger),
     services: admin ? trip.payload.services : trip.payload.services.map((service): CrewService => ({
-      id: service.id, bookingId: service.bookingId, label: service.label, quantity: service.quantity,
+      id: service.id, bookingId: service.bookingId, label: service.label, ...(service.serviceKind ? { serviceKind: service.serviceKind } : {}), quantity: service.quantity,
       status: service.status, assignedTo: service.assignedTo, assignedMemberId: service.assignedMemberId, createdAt: service.createdAt,
     })),
     totals: marineTotals(trip),

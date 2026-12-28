@@ -35,7 +35,7 @@ admin("promoteBooking",{bookingId:id}),admin("cancelBooking",{bookingId:id,reaso
 admin("changeTripStatus",{status:z.enum(["boarding","underway","completed","cancelled"]),physicalCount:z.number().int().min(0).max(130).optional(),paperEntriesResolved:z.boolean().optional(),reason:note.optional()}),
 admin("addPayment",{bookingId:id,amountMinor:money.min(1),currency,method:z.string().trim().min(1).max(40),reference:z.string().max(120).default("")}),
 admin("addCost",{label,amountMinor:money,currency}),
-admin("addService",{bookingId:id.optional(),label,quantity:z.number().int().min(1).max(130),unitAmountMinor:money.default(0),currency:currency.default("USD"),assignedMemberId:id.nullable().optional(),assignedTo:z.string().max(120).default("")}),
+admin("addService",{bookingId:id.optional(),label:label.optional(),serviceKind:z.enum(["paella","float","attention"]).optional(),quantity:z.number().int().min(1).max(130),unitAmountMinor:money.default(0),currency:currency.default("USD"),assignedMemberId:id.nullable().optional(),assignedTo:z.string().max(120).default("")}),
 admin("addServiceRequest",{bookingId:id.optional(),label,quantity:z.number().int().min(1).max(130)}),
 admin("changeServiceStatus",{serviceId:id,status:z.enum(["pending","doing","done"])}),admin("addIncident",{text:note}),
 admin("exportManifest"),admin("rotateRegistration",{passengerId:id}),
@@ -48,6 +48,7 @@ admin("correctPassenger",{passengerId:id,expectedRevision:z.number().int().posit
 const commandUnion = z.discriminatedUnion("action", schemas);
 export const marineCommandSchema = commandUnion.superRefine((x,ctx)=>{
   checkTextEncoding(x, ctx);
+  if(x.action === "addService" && !x.serviceKind && !x.label) ctx.addIssue({code:z.ZodIssueCode.custom,message:"Indica el nombre del servicio.",path:["label"]});
   if(x.action === "addService" && x.assignedTo !== "") ctx.addIssue({code:z.ZodIssueCode.custom,message:"Usa assignedMemberId para asignar un responsable.",path:["assignedTo"]});
   if(x.action === "movePassenger" && Boolean(x.passengerId) === Boolean(x.ticketCode)) ctx.addIssue({code:z.ZodIssueCode.custom,message:"Indica pasajero o código, no ambos."});
   if(x.action === "correctPassenger" && x.minor && x.representativeName.length < 2) ctx.addIssue({code:z.ZodIssueCode.custom,message:"Indica el nombre del representante.",path:["representativeName"]});
