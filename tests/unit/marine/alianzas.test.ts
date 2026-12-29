@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   query: vi.fn(),
 }));
 vi.mock("@/lib/marine/store", () => ({
+  directoryFile: async () => null,
   currentActor: async (org: string, user: string) => mock.actors.get(org + ":" + user) ?? null,
   withStore: async <T, R>(scope: string, initial: () => T, fn: (s: T) => Promise<R>) => {
     const data = structuredClone((mock.states.get(scope) as T | undefined) ?? initial());

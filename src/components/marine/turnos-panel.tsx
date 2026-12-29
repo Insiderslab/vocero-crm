@@ -34,10 +34,10 @@ async function activeRegistration():Promise<ServiceWorkerRegistration>{
  return reg;
 }
 function Panel({organizationId,memberId}:{organizationId:string;memberId:string}){
- const [data,setData]=useState<Data|null>(null),[url,setUrl]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
+ const [data,setData]=useState<Data|null>(null),[credentials,setCredentials]=useState<{url:string;username:string;password:string}|null>(null),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  const mounted=useRef(false);
  const previous=useRef<string|null>(null);
- const refresh=useCallback(async()=>{const result=await request() as Data;if(result.identity.organizationId!==organizationId||result.identity.memberId!==memberId){if(mounted.current){setData(null);setUrl("");setMessage("La cuenta cambió. Actualiza la página.");}return;}
+ const refresh=useCallback(async()=>{const result=await request() as Data;if(result.identity.organizationId!==organizationId||result.identity.memberId!==memberId){if(mounted.current){setData(null);setCredentials(null);setMessage("La cuenta cambió. Actualiza la página.");}return;}
   if(mounted.current){
    const snapshot=JSON.stringify(result.rows);
    if(previous.current!==null&&previous.current!==snapshot)setMessage(result.rows.length?"Tus tareas cambiaron.":"Ya no tienes tareas asignadas.");
@@ -58,12 +58,12 @@ function Panel({organizationId,memberId}:{organizationId:string;memberId:string}
  }
  function calendar(){
   void run(async()=>{
-   const r=await request("calendar.create",{organizationId,memberId}) as {url:string};
-   if(mounted.current){setUrl(r.url);setMessage("Enlace creado. Guárdalo de forma privada.");}
+   const r=await request("calendar.create",{organizationId,memberId}) as {url:string;username:string;password:string};
+   if(mounted.current){setCredentials(r);setMessage("Credenciales creadas. Guárdalas de forma privada; solo se muestran ahora.");}
   });
  }
  function revoke(){
-  void run(async()=>{await request("calendar.revoke",{organizationId,memberId});if(mounted.current){setUrl("");setMessage("Enlace revocado.");}});
+  void run(async()=>{await request("calendar.revoke",{organizationId,memberId});if(mounted.current){setCredentials(null);setMessage("Acceso revocado.");}});
  }
  function enablePush(){
   void run(async()=>{
@@ -90,9 +90,9 @@ function Panel({organizationId,memberId}:{organizationId:string;memberId:string}
    if(mounted.current)setMessage("Notificaciones desactivadas para la cuenta.");
   });
  }
- async function copy(){
-  try{await navigator.clipboard.writeText(url);setMessage("Enlace copiado.");}
-  catch{setMessage("Selecciona y copia el enlace manualmente.");}
+ async function copy(value:string,label:string){
+  try{await navigator.clipboard.writeText(value);setMessage(label+" copiado.");}
+  catch{setMessage("Selecciona y copia el campo manualmente.");}
  }
  const day=(v:Date)=>new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Caracas",year:"numeric",month:"2-digit",day:"2-digit"}).format(v);
  const hasTomorrow=data?.rows.some(r=>day(new Date(r.startAt))===day(new Date(Date.now()+86400000)));
@@ -112,12 +112,24 @@ function Panel({organizationId,memberId}:{organizationId:string;memberId:string}
    </li>)}</ul>}
   {data&&<div className="space-y-3 border-t pt-3">
    <h3 className="font-bold">Calendario privado</h3>
-   <p className="text-sm">El enlace permite leer tus tareas. Compártelo solo con tu calendario de confianza. Caduca a los 180 días. La actualización depende de la frecuencia de tu calendario. Al crear otro enlace, el anterior deja de funcionar. Los eventos ya descargados pueden seguir visibles.</p>
+   <p className="text-sm">Suscríbete con un calendario compatible con autenticación básica. Las credenciales caducan a los 180 días. Al crear otras, las anteriores dejan de funcionar. Los eventos ya descargados pueden seguir visibles.</p>
    {!data.calendar.enabled&&<p>Suscripción no disponible por ahora.</p>}
-    {data.calendar.active&&<p>Enlace activo hasta {data.calendar.expires?date(data.calendar.expires):""}.</p>}
-    <div className="flex flex-wrap gap-2">{data.calendar.enabled&&<button className={button} disabled={busy} onClick={calendar}>{data.calendar.active?"Rotar enlace":"Crear enlace"}</button>}
-    {data.calendar.active&&<button className={button} disabled={busy} onClick={revoke}>Revocar enlace</button>}</div>
-    {url&&<div className="space-y-2"><input aria-label="Enlace privado del calendario" className="w-full rounded border p-2" value={url} readOnly onFocus={e=>e.target.select()}/><button className={button} onClick={()=>void copy()}>Copiar enlace privado</button></div>}
+    {data.calendar.active&&<p>Suscripción activa hasta {data.calendar.expires?date(data.calendar.expires):""}.</p>}
+    <div className="flex flex-wrap gap-2">{data.calendar.enabled&&<button className={button} disabled={busy} onClick={calendar}>{data.calendar.active?"Renovar credenciales":"Crear credenciales"}</button>}
+    {data.calendar.active&&<button className={button} disabled={busy} onClick={revoke}>Revocar acceso</button>}</div>
+    <ol className="list-decimal space-y-1 pl-5 text-sm">
+     <li>En Android instala ICSx⁵ y elige añadir una suscripción por URL.</li>
+     <li>Introduce la URL. Cuando solicite autenticación, usa el usuario y la contraseña de abajo.</li>
+     <li>Selecciona el calendario de destino y permite la sincronización. La frecuencia depende de ICSx⁵ y de Android.</li>
+    </ol>
+    {credentials&&<div className="space-y-2">
+     {([["URL",credentials.url],["Usuario",credentials.username],["Contraseña",credentials.password]] as const).map(([label,value])=>
+      <div key={label} className="space-y-1">
+       <label className="block text-sm">{label}<input className="w-full rounded border p-2" value={value} readOnly onFocus={e=>e.target.select()}/></label>
+       <button className={button} onClick={()=>void copy(value,label)}>Copiar {label}</button>
+      </div>)}
+     <p className="text-sm">Guarda la contraseña de forma privada. Solo se muestra al crearla.</p>
+    </div>}
 
   </div>}
   {data&&<div className="space-y-2 border-t pt-3">

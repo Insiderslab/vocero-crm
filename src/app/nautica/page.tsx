@@ -1,4 +1,4 @@
-import { MarineApp } from "@/components/marine/marine-app";
+import { EntradaNautica } from "@/components/marine/entrada-nautica";
 import { getWorkspaceProfile } from "@/lib/workspace/profile";
 
 export const dynamic = "force-dynamic";
@@ -9,5 +9,5 @@ export const metadata = {
 };
 
 export default function NauticaPage() {
-  return <MarineApp view={getWorkspaceProfile() === "marine" ? "crew" : "legacy"} />;
+  return <EntradaNautica view={getWorkspaceProfile() === "marine" ? "crew" : "legacy"} />;
 }

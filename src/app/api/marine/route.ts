@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { currentActor, readSwitches, StoreBusy } from "@/lib/marine/store";
-import { getAgencias, postAgencias } from "@/lib/marine/alianzas";
+import { getAgencias, postAgencias, publicAlianza } from "@/lib/marine/alianzas";
 import { getTurnos, postTurnos, readCalendar, pulse, WORKER_SCRIPT } from "@/lib/marine/turnos";
 import { NextRequest } from "next/server";
 import { requireSession, UnauthorizedError } from "@/lib/auth/session";
@@ -16,7 +16,7 @@ function errorResponse(e:unknown){if(e instanceof StoreBusy)return reply({error:
 function section(req:NextRequest) {
   const params = req.nextUrl.searchParams;
   const keys = [...params.keys()];
-  const name = keys.find(k => ["turnos","agencias","calendar","worker","pulse"].includes(k));
+  const name = keys.find(k => ["turnos","agencias","calendar","agenda","alianza","worker","pulse"].includes(k));
   if (!name) return null;
   if (keys.length !== 1 || (name !== "calendar" && params.get(name) !== "1"))
     throw new MarineError(400,"invalid_query","Consulta no válida.");
@@ -36,11 +36,23 @@ async function specialGet(req:NextRequest,area:string) {
     return new Response(WORKER_SCRIPT,{headers:{...headers,"Content-Type":"text/javascript; charset=utf-8",
       "Service-Worker-Allowed":"/api/marine","X-Content-Type-Options":"nosniff"}});
   }
-  if (area === "calendar") {
-    const secret = req.nextUrl.searchParams.get("calendar") ?? "";
-    const content = secret.length <= 160 && secret.length >= 40 && await readCalendar(secret);
+  // Legacy query credentials can leak to proxy error logs. Never interpret them.
+  if (area === "calendar") return new Response(null,{status:404,headers});
+  if (area === "alianza") return reply({},405);
+  if (area === "agenda") {
+    const base = new URL(getEnv().APP_BASE_URL);
+    if ((base.protocol !== "https:" && !["127.0.0.1","localhost","[::1]"].includes(base.hostname))
+      || ["cross-site","same-site"].includes(req.headers.get("sec-fetch-site") ?? ""))
+      return new Response(null,{status:403,headers});
+    // Exact canonical encoding of turnos: + 43 ASCII base64url characters.
+    const wire = /^Basic ([a-zA-Z0-9+/]{67}=)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    const value = wire ? Buffer.from(wire,"base64") : null;
+    const pass = value && value.toString("base64") === wire
+      ? /^turnos:([A-Za-z0-9_-]{43})$/.exec(value.toString("utf8"))?.[1] : null;
+    const content = pass ? await readCalendar(pass) : null;
     return content ? new Response(content,{headers:{...headers,"Content-Type":"text/calendar; charset=utf-8",
-      "X-Content-Type-Options":"nosniff"}}) : new Response(null,{status:404,headers});
+      "X-Content-Type-Options":"nosniff","Vary":"Authorization"}}) : new Response(null,{status:401,headers:{
+      ...headers,"WWW-Authenticate":'Basic realm="La Bambola Turnos", charset="UTF-8"',"Vary":"Authorization"}});
   }
   if (area === "pulse") return reply({},405);
   const who = await actor(area);
@@ -48,7 +60,7 @@ async function specialGet(req:NextRequest,area:string) {
 }
 
 async function specialPost(req:NextRequest,area:string) {
-  if (area === "calendar" || area === "worker") return reply({},405);
+  if (area === "calendar" || area === "agenda" || area === "worker") return reply({},405);
   if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     return reply({},415);
   if (area === "pulse") {
@@ -60,6 +72,7 @@ async function specialPost(req:NextRequest,area:string) {
   }
   if (req.headers.get("origin") !== new URL(getEnv().APP_BASE_URL).origin)
     throw new MarineError(403,"origin_mismatch","Origen no permitido.");
+  if (area === "alianza") return reply(await publicAlianza(await readBoundedJson(req,4096)));
   const who = await actor(area);
   const payload = await readBoundedJson(req);
   return reply(area === "turnos" ? await postTurnos(who,payload) : await postAgencias(who,payload));

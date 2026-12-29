@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Actor } from "@/lib/marine/store";
 import type { MarineTrip } from "@/lib/marine/types";
-const state=vi.hoisted(()=>({stores:new Map<string,unknown>(),rows:[] as unknown[],actor:null as unknown,switches:{calendar:true,token:"test",publicKey:"test"}}));
+const state=vi.hoisted(()=>({stores:new Map<string,unknown>(),rows:[] as unknown[],actor:null as unknown,switches:{calendar:true,token:"test",publicKey:"test"},base:"https://example.test"}));
 vi.mock("@/lib/marine/store",()=>({
  readSnapshot:async (scope:string,init:()=>unknown)=>state.stores.get(scope)??init(),
  withStore:async (scope:string,init:()=>unknown,fn:(v:unknown)=>Promise<unknown>)=>{
@@ -15,7 +15,7 @@ vi.mock("@/lib/db",()=>({getSql:()=>async()=>state.rows.map(raw=>{
   const t=raw as MarineTrip;
   return {id:t.id,status:t.status,start_at:t.startAt,end_at:t.endAt,updated_at:t.updatedAt,revision:t.revision,personal_payload:t.payload};
  })}));
-vi.mock("@/lib/env",()=>({getEnv:()=>({ENCRYPTION_KEY:Buffer.alloc(32,7).toString("base64"),APP_BASE_URL:"https://example.test"})}));
+vi.mock("@/lib/env",()=>({getEnv:()=>({ENCRYPTION_KEY:Buffer.alloc(32,7).toString("base64"),APP_BASE_URL:state.base})}));
 vi.mock("@/server/marine/repository",()=>({
  MarineError:class extends Error{constructor(public status:number,public code:string,message:string){super(message);}},
  toMarineTrip:(r:unknown)=>r
@@ -33,7 +33,7 @@ function trip():MarineTrip{
 }
 beforeEach(()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-29T15:00:00Z"));
- state.stores.clear();state.rows=[trip()];state.actor=actor;state.switches={calendar:true,token:"test",publicKey:"test"};
+ state.base="https://example.test";state.stores.clear();state.rows=[trip()];state.actor=actor;state.switches={calendar:true,token:"test",publicKey:"test"};
 });
 describe("personal turns",()=>{
  it("returns only sanitized personal assignments",async()=>{
@@ -46,7 +46,8 @@ describe("personal turns",()=>{
  });
  it("rotates, revokes, expires and rechecks calendar membership",async()=>{
   const a=await postTurnos(actor,{...identity,action:"calendar.create"});
-  const token=(a as {url:string}).url.split("=")[1]!;
+  const {url,username,password:token}=a as {url:string;username:string;password:string};
+  expect(url).toBe("https://example.test/api/marine?agenda=1");expect(username).toBe("turnos");expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   const ics=await readCalendar(token);
   expect(ics).toContain("BEGIN:VALARM");expect(ics).toContain("Paella");expect(ics).not.toContain("SECRET");
   expect(ics).not.toContain("SEQUENCE:");
@@ -55,13 +56,20 @@ describe("personal turns",()=>{
   expect(await readCalendar(token)).toEqual(ics);
   const b=await postTurnos(actor,{...identity,action:"calendar.create"});
   expect(await readCalendar(token)).toBeNull();
-  const next=(b as {url:string}).url.split("=")[1]!;
+  const next=(b as {password:string}).password;
   state.actor={...actor,memberId:"changed"};expect(await readCalendar(next)).toBeNull();
   state.actor=actor;
   await postTurnos(actor,{...identity,action:"calendar.revoke"});expect(await readCalendar(next)).toBeNull();
   const c=await postTurnos(actor,{...identity,action:"calendar.create"});
   vi.advanceTimersByTime(181*86400000);
-  expect(await readCalendar((c as {url:string}).url.split("=")[1]!)).toBeNull();
+  expect(await readCalendar((c as {password:string}).password)).toBeNull();
+ });
+ it("rejects legacy capabilities and malformed credentials",async()=>{
+  const {createHash}=await import("node:crypto");
+  const token="A".repeat(43);
+  state.stores.set("turnos-calendar-v1",{entries:[{locator:createHash("sha256").update(token).digest("hex"),actor,expires:Date.now()+86400000}]});
+  expect((await getTurnos(actor)).calendar.active).toBe(false);
+  expect(await readCalendar(token)).toBeNull();expect(await readCalendar("bad")).toBeNull();
  });
  it("rejects account mismatches, extra fields, absent consent and arbitrary endpoints",async()=>{
   await expect(postTurnos(actor,{...identity,memberId:"other",action:"calendar.create"})).rejects.toMatchObject({status:403});
@@ -94,7 +102,13 @@ describe("personal turns",()=>{
   await postTurnos(actor,{...identity,action:"push.unsubscribe"});
   expect(await pulse({action:"claim"})).toEqual({job:null});
   state.switches.calendar=false;
+  expect((await getTurnos(actor)).calendar.enabled).toBe(true);
+  const created=await postTurnos(actor,{...identity,action:"calendar.create"});
+  expect(await readCalendar((created as {password:string}).password)).toContain("BEGIN:VCALENDAR");
+  state.base="http://example.test";
+  expect((await getTurnos(actor)).calendar.enabled).toBe(false);
   await expect(postTurnos(actor,{...identity,action:"calendar.create"})).rejects.toMatchObject({status:503});
+  expect(await readCalendar((created as {password:string}).password)).toBeNull();
  });
  it("reminds once on the Caracas day before without sending again on the day",async()=>{
   vi.setSystemTime(new Date("2026-12-28T15:00:00Z"));

@@ -47,7 +47,17 @@ async function events(a:Actor,connection?:StoreSql):Promise<Event[]> {
     return [{uid,startAt:t.startAt,endAt:t.endAt,items}];
   });
 }
-type Cap = {locator:string;actor:Actor;expires:number};
+type Cap = {locator:string;actor:Actor;expires:number;kind?:"basic-v2"};
+const calendarLocator = (password:string) => hash("marine-calendar-basic-v2:"+password);
+function calendarUrl():URL|null {
+  try {
+    const url=new URL("/api/marine?agenda=1",getEnv().APP_BASE_URL);
+    const loopback=["localhost","127.0.0.1","[::1]"].includes(url.hostname);
+    if(url.username||url.password) return null;
+    if(url.protocol!=="https:"&&!(url.protocol==="http:"&&loopback)) return null;
+    return url;
+  } catch { return null; }
+}
 type Caps = {entries:Cap[]};
 const caps = <R>(fn:(d:Caps)=>Promise<R>)=>withStore("turnos-calendar-v1",()=>({entries:[] as Cap[]}),fn);
 type Subscription = {id:string;actor:Actor;endpoint:string;expires:number;digest:string|null;receipt?:string;claimedAt?:number;remindedDate?:string};
@@ -63,11 +73,11 @@ export async function getTurnos(s:Actor) {
   const switches=await readSwitches();
   const [es,cap,sub]=await Promise.all([
     events(s),
-    caps(async d=>d.entries.find(x=>same(x.actor,s)&&live(x))??null),
+    caps(async d=>d.entries.find(x=>x.kind==="basic-v2"&&same(x.actor,s)&&live(x))??null),
     pushes(async d=>d.entries.some(x=>same(x.actor,s)&&live(x)))
   ]);
   return {identity:{organizationId:s.organizationId,memberId:s.memberId},rows:es.map(({startAt,endAt,items})=>({startAt,endAt,items})),
-    calendar:{enabled:switches.calendar,active:!!cap,expires:cap?.expires??null},
+    calendar:{enabled:!!calendarUrl(),active:!!cap,expires:cap?.expires??null},
     push:{available:!!(switches.token&&switches.publicKey),enabled:sub,publicKey:switches.token? switches.publicKey:null}};
 }
 const subscribeSchema=z.object({action:z.literal("push.subscribe"),endpoint:z.string().regex(FCM_ENDPOINT),consent:z.literal(true)}).strict();
@@ -87,13 +97,14 @@ export async function postTurnos(s:Actor, raw:unknown) {
   const a=parsed.data!;
   const switches=await readSwitches();
   if(a.action==="calendar.create"){
-    if(!switches.calendar) fail(503,"unavailable","Calendario no disponible.");
+    const url=calendarUrl();
+    if(!url) return fail(503,"unavailable","Calendario no disponible.");
     return caps(async d=>{
       d.entries=d.entries.filter(x=>live(x)&&!same(x.actor,s));
       if(d.entries.length>=250) fail(503,"limit","Calendario no disponible.");
-      const token=secret(), expires=Date.now()+180*DAY;
-      d.entries.push({locator:hash(token),actor:s,expires});
-      return {url:new URL("/api/marine?calendar="+token,getEnv().APP_BASE_URL).href,expires};
+      const password=secret(), expires=Date.now()+180*DAY;
+      d.entries.push({locator:calendarLocator(password),actor:s,expires,kind:"basic-v2"});
+      return {url:url.href,username:"turnos" as const,password,expires};
     });
   }
   if(a.action==="calendar.revoke") return caps(async d=>{d.entries=d.entries.filter(x=>!same(x.actor,s));return {ok:true};});
@@ -116,10 +127,10 @@ export async function postTurnos(s:Actor, raw:unknown) {
 }
 const utc=(v:string)=>new Date(v).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
 export async function readCalendar(token:string):Promise<string|null>{
-  if(!TOKEN.test(token)||!(await readSwitches()).calendar) return null;
+  if(!TOKEN.test(token)||!calendarUrl()) return null;
   const snapshot=await readSnapshot<Caps>("turnos-calendar-v1",()=>({entries:[]}));
-  const locator=hash(token);
-  const cap=snapshot.entries.find(x=>x.locator===locator&&live(x));
+  const locator=calendarLocator(token);
+  const cap=snapshot.entries.find(x=>x.kind==="basic-v2"&&x.locator===locator&&live(x));
   if(!cap) return null;
   const actor=await currentActor(cap.actor.organizationId,cap.actor.userId);
   if(!actor||!same(actor,cap.actor)) return null;
