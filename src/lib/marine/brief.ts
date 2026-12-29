@@ -4,12 +4,12 @@ import { calendarText, foldCalendarLine } from "@/lib/booking/ical";
 import { isServiceActive, SERVICE_LABELS } from "@/lib/marine/guardia";
 import type { MarineTrip } from "@/lib/marine/types";
 
-type BriefRow = { label: string; quantity: number; status: string };
+export type BriefRow = { label: string; quantity: number; status: string };
 const zone = "America/Caracas";
 const statusLabels: Record<string,string> = { pending: "Pendiente", doing: "En curso" };
 const utc = (value:string) => new Date(value).toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z");
 
-function personalRows(trip:MarineTrip, memberId:string):BriefRow[] {
+export function personalRows(trip:MarineTrip, memberId:string):BriefRow[] {
   if (!memberId || !["planned","boarding","underway"].includes(trip.status) || !Number.isSafeInteger(trip.revision) || trip.revision < 0 || ![trip.startAt,trip.endAt,trip.updatedAt].every(v => Number.isFinite(Date.parse(v)))) return [];
   return trip.payload.services.filter(s =>
     Number.isSafeInteger(s.quantity) && s.quantity > 0 && s.assignedMemberId === memberId && (s.status === "pending" || s.status === "doing") &&
