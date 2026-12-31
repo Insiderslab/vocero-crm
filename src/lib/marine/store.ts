@@ -46,6 +46,12 @@ export async function directoryFile(name: "avavit.json" | "status.json"): Promis
   return JSON.parse(await readFile(path.join(dir,name), name === "status.json" ? 1024 : 512 * 1024));
 }
 
+export async function kitWorkerFile():Promise<unknown> {
+  const dir = directory();
+  await checkDirectory(dir);
+  return JSON.parse(await readFile(path.join(dir,"kit-worker.json"),2048));
+}
+
 export async function readSwitches() {
   const off = {calendar:false,publicKey:null,token:null};
   try {

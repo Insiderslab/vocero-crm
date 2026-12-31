@@ -86,6 +86,15 @@ export async function handleChannelWebhookPost(
   after(async () => {
     try {
       await processInboundEvents(registration, adapter.webhook.parse(payload));
+      if (slug === "wa" && process.env.APP_WORKSPACE === "marine") {
+        try {
+          const { saveKitReceipts } = await import("@/lib/marine/kit-receipt");
+          await saveKitReceipts(rawBody, req.headers.get("x-hub-signature-256"));
+        } catch {
+          // No receipt, no kit. Never log the payload or interfere with the inbox.
+          console.error("[marine] kit receipt unavailable");
+        }
+      }
     } catch (err) {
       console.error("[webhook] error procesando payload:", err);
     }

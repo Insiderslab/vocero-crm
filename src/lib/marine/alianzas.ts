@@ -10,12 +10,15 @@ import { MarineError } from "@/server/marine/repository";
 import { ingestAgencies, prospectDraft, type Prospect } from "./agencies";
 import { currentActor, withStore, readSnapshot, type Actor, type StoreSql } from "./store";
 import { readDirectory } from "./directorio";
+import { kitConfig, kitRequest, type KitWorker } from "./kit-worker";
+import { findKitRecipient, recentKitRequests, sendKitReply } from "./kit-channel";
 
 type Stage = "new" | "contacted" | "accepted" | "approved" | "excluded";
 type Invite = { hash:string; expires:number; generation:string };
 type Evidence = { termsVersion:string; at:string; generation:string };
-type Agency = Prospect & { id:string; source:"CRM"|"Reserva"|"URL"|"AVAVIT"; stage:Stage; next:string; updatedAt:string; kitUrl:string; aliases:string[]; instagram?:string; invite?:Invite; evidence?:Evidence; referral?:string };
-type State = { schemaVersion:1; version:number; rows:Agency[] };
+type Attempt = { state:"reserved"|"accepted"|"suppressed"|"uncertain"; at:string };
+type Agency = Prospect & { id:string; source:"CRM"|"Reserva"|"URL"|"AVAVIT"; stage:Stage; next:string; updatedAt:string; kitUrl:string; aliases:string[]; instagram?:string; invite?:Invite; evidence?:Evidence; referral?:string; kitRevision?:string; kitAttempt?:Attempt };
+type State = { schemaVersion:1; version:number; rows:Agency[]; defaultKitUrl?:string; kitRevision?:string };
 const initial = ():State => ({ schemaVersion:1, version:0, rows:[] });
 export const TERMS_VERSION = "2026-12-29";
 const DAY = 86400000;
@@ -41,10 +44,10 @@ function present(state:State) {
   validateState(state);
   const today=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Caracas"}).format(new Date());
   const urgency=(r:Agency)=>r.stage==="excluded"?5:r.stage==="contacted"&&r.next<=today?0:r.stage==="accepted"?1:r.stage==="approved"?2:r.stage==="new"&&!!r.reason?3:4;
-  return {version:state.version,rows:[...state.rows].sort((a,b)=>urgency(a)-urgency(b)||rank(b)-rank(a)||a.name.localeCompare(b.name,"es")).map(r=>({
+  return {version:state.version,defaultKitUrl:state.defaultKitUrl??"",rows:[...state.rows].sort((a,b)=>urgency(a)-urgency(b)||rank(b)-rank(a)||a.name.localeCompare(b.name,"es")).map(r=>({
     id:r.id,name:r.name,host:r.host,url:r.url,instagram:r.instagram??"",source:r.source,stage:r.stage,next:r.next,kitUrl:r.kitUrl,referral:r.referral??"",
     morrocoy:r.morrocoy,b2b:r.b2b,fullDay:r.fullDay,reason:r.reason,score:rank(r),
-    hasInvite:!!r.invite, inviteExpires:r.invite?.expires??null, hasEvidence:!!r.evidence,
+    kitAttempt:r.kitAttempt,hasInvite:!!r.invite, inviteExpires:r.invite?.expires??null, hasEvidence:!!r.evidence,
     nextAction:r.stage==="excluded"?"Excluida":r.stage==="approved"?"Revisar el kit":r.stage==="accepted"?"Revisar y aprobar":r.stage==="contacted"?(r.next<today?"Seguimiento vencido":r.next===today?"Dar seguimiento hoy":"Dar seguimiento"):r.reason?"Preparar contacto":"Calificar candidato",
     draft:r.stage==="contacted"?`Hola, equipo de ${r.name}. ¿Pudieron revisar nuestra propuesta de colaboración para experiencias en catamarán en Morrocoy? Quedamos atentos a sus comentarios.`:r.stage==="approved"&&r.kitUrl?`Hola, equipo de ${r.name}. Gracias por confirmar su interés. Les compartimos el material de presentación para su revisión: ${r.kitUrl}. Quedamos atentos a sus preguntas.`:r.stage==="new"&&r.reason?prospectDraft(r):""
   }))};
@@ -62,6 +65,9 @@ const command=z.discriminatedUnion("action",[
  z.object({...base,action:z.literal("approve"),id}).strict(),
  z.object({...base,action:z.literal("exclude"),id}).strict(),
  z.object({...base,action:z.literal("invite"),id}).strict(),
+ z.object({...base,action:z.literal("defaultKit"),url:z.string().max(512),confirmed:z.literal(true)}).strict(),
+ z.object({...base,action:z.literal("removeDefaultKit")}).strict(),
+ z.object({...base,action:z.literal("removeKit"),id}).strict(),
  z.object({...base,action:z.literal("kit"),id,url:z.string().max(512),confirmed:z.literal(true)}).strict()
 ]);
 async function discover(org:string):Promise<{name:string;source:"CRM"|"Reserva"}[]> {
@@ -101,7 +107,7 @@ async function directoryFor(state:State) {
 }
 export async function getAgencias(s:Actor) {
  await authorize(s);
- return withStore("agencias:"+s.organizationId,initial,async (state,tx)=>{await authorize(s,tx);return {...present(state),organizationId:s.organizationId,directory:await directoryFor(state)};});
+ return withStore("agencias:"+s.organizationId,initial,async (state,tx)=>{await authorize(s,tx);return {...present(state),organizationId:s.organizationId,kitWorkerConfigured:!!(await kitConfig(s.organizationId)),directory:await directoryFor(state)};});
 }
 export async function postAgencias(s:Actor,raw:unknown) {
  await authorize(s);
@@ -115,7 +121,10 @@ export async function postAgencias(s:Actor,raw:unknown) {
   await authorize(s,tx); validateState(state);
   if(state.version!==c.version) fail(409,"version_conflict","Los datos cambiaron. Actualiza antes de continuar.");
   let warnings:string[]=[], invitationUrl:string|undefined;
-  if(c.action==="scan") for(const r of candidates) addName(state,r.name,r.source);
+  if(c.action==="defaultKit" || c.action==="removeDefaultKit"){
+   state.defaultKitUrl=c.action==="defaultKit"?driveUrl(c.url):"";
+   state.kitRevision=randomUUID();
+  } else if(c.action==="scan") for(const r of candidates) addName(state,r.name,r.source);
   else if(c.action==="import") {
    const result=ingestAgencies(c.urls,s.organizationId,state.rows); warnings=result.errors;
    for(const r of result.rows.slice(state.rows.length)){
@@ -155,14 +164,15 @@ export async function postAgencias(s:Actor,raw:unknown) {
     if(r.stage!=="accepted"||(r.invite&&(!r.evidence||r.evidence.termsVersion!==TERMS_VERSION||r.invite.expires<=Date.now()))) fail(409,"invalid_stage","Se requiere aceptación vigente.");
     r.stage="approved";
     if(r.evidence && !r.referral) r.referral=randomBytes(8).toString("hex").toUpperCase();
-   } else if(c.action==="kit"){
+   } else if(c.action==="kit"||c.action==="removeKit"){
     if(r.stage!=="approved") fail(409,"invalid_stage","Se requiere aprobación.");
-    r.kitUrl=driveUrl(c.url);
+    r.kitUrl=c.action==="kit"?driveUrl(c.url):"";
+    r.kitRevision=randomUUID();
    }
    r.updatedAt=new Date().toISOString();
   }
   state.version++;
-  return {...present(state),organizationId:s.organizationId,warnings,...(invitationUrl?{invitationUrl}:{}),directory:await directoryFor(state)};
+  return {...present(state),organizationId:s.organizationId,warnings,...(invitationUrl?{invitationUrl}:{}),kitWorkerConfigured:!!(await kitConfig(s.organizationId)),directory:await directoryFor(state)};
  });
 }
 
@@ -192,10 +202,22 @@ function validRow(state:State,claim:ReturnType<typeof locate>,token:string):Agen
    !equalHash(r.invite.hash,hash(token))||r.stage==="excluded"||r.stage==="new") return invalid();
  return r;
 }
-function publicView(r:Agency) {
+function requestFor(state:State,r:Agency,config:KitWorker) {
+ if (r.stage!=="approved" || r.excluded || !r.referral || !r.invite || r.invite.expires<=Date.now()
+    || r.evidence?.termsVersion!==TERMS_VERSION) return null;
+ const link=r.kitUrl || state.defaultKitUrl;
+ if(!link || driveUrl(link)!==link) return null;
+ const revision=JSON.stringify([r.kitRevision, r.kitUrl?null:state.kitRevision]);
+ return {link,request:kitRequest(config,r.id,r.invite.generation,link,revision)};
+}
+
+async function publicView(state:State,r:Agency,org:string) {
  const approved=r.stage==="approved"&&!!r.evidence&&r.evidence.termsVersion===TERMS_VERSION&&!!r.referral;
+ const config=approved && !r.kitAttempt ? await kitConfig(org) : null;
+ const option=config && requestFor(state,r,config);
+ const whatsappUrl=option && config ? "https://wa.me/"+config.businessPhone+"?text="+encodeURIComponent(option.request) : undefined;
  return {stage:r.stage,termsVersion:TERMS_VERSION,name:r.name,...(approved?{
-   referral:r.referral,kitUrl:r.kitUrl||"",
+   referral:r.referral,kitUrl:r.kitUrl||state.defaultKitUrl||"",whatsappUrl,
    kit:{title:"Kit comercial La Bambola",copy:"La Bambola ofrece experiencias en catamarán en Morrocoy. Consulta disponibilidad y condiciones antes de confirmar cada reserva. Comparte únicamente material autorizado por La Bambola."}
  }: {})};
 }
@@ -203,12 +225,15 @@ export async function publicAlianza(raw:unknown) {
  const parsed=publicCommand.safeParse(raw);
  if(!parsed.success) fail(422,"invalid_input","Solicitud no válida.");
  const c=parsed.data, claim=locate(c.token), scope="agencias:"+claim.org;
- if(c.action==="view") return publicView(validRow(await readSnapshot(scope,initial),claim,c.token));
+ if(c.action==="view"){
+  const state=await readSnapshot(scope,initial);
+  return publicView(state,validRow(state,claim,c.token),claim.org);
+ }
  return withStore(scope,initial,async state=>{
   const r=validRow(state,claim,c.token);
   if(c.action==="accept"){
    if(c.termsVersion!==TERMS_VERSION) fail(409,"terms_changed","Revisa las condiciones actuales.");
-   if(r.evidence?.generation===claim.generation&&r.evidence.termsVersion===c.termsVersion&&["accepted","approved"].includes(r.stage)) return publicView(r);
+   if(r.evidence?.generation===claim.generation&&r.evidence.termsVersion===c.termsVersion&&["accepted","approved"].includes(r.stage)) return publicView(state,r,claim.org);
    if(r.stage!=="contacted") fail(409,"invalid_stage","La solicitud ya fue atendida.");
    r.evidence={termsVersion:c.termsVersion,at:new Date().toISOString(),generation:claim.generation};
    r.stage="accepted";r.next="";
@@ -217,8 +242,47 @@ export async function publicAlianza(raw:unknown) {
    r.stage="excluded";r.excluded=true;r.kitUrl="";r.next="";delete r.invite;
   }
   r.updatedAt=new Date().toISOString();state.version++;
-  return c.action==="decline"?{stage:"declined",termsVersion:TERMS_VERSION,name:r.name}:publicView(r);
+  return c.action==="decline"?{stage:"declined",termsVersion:TERMS_VERSION,name:r.name}:publicView(state,r,claim.org);
  });
 }
 
-
+// The two lock acquisitions are intentional. The first persists the one-shot
+// marker before any network call. The second keeps revocation and send ordered.
+export async function runKitTick(config:KitWorker) {
+ const scope="agencias:"+config.organizationId;
+ const recent=new Set(await recentKitRequests(config));
+ if(!recent.size) return {status:"idle"};
+ const snapshot=await readSnapshot(scope,initial);
+ validateState(snapshot);
+ for(const candidate of snapshot.rows) {
+  if(candidate.kitAttempt) continue;
+  const offered=requestFor(snapshot,candidate,config);
+  if(!offered || !recent.has(offered.request)) continue;
+  const recipient=await findKitRecipient(config,offered.request);
+  if(!recipient) continue;
+  const reserved=await withStore(scope,initial,async state=>{
+   validateState(state);
+   const row=state.rows.find(r=>r.id===candidate.id);
+   if(!row || row.kitAttempt || requestFor(state,row,config)?.request!==offered.request) return false;
+   row.kitAttempt={state:"reserved",at:new Date().toISOString()};
+   state.version++;
+   return true;
+  });
+  if(!reserved) continue;
+  return withStore(scope,initial,async state=>{
+   validateState(state);
+   const row=state.rows.find(r=>r.id===candidate.id);
+   if(row?.kitAttempt?.state!=="reserved") return {status:"suppressed"};
+   const live=await kitConfig(config.organizationId);
+   let outcome:Attempt["state"]="suppressed";
+   if(live && live.tokenHash===config.tokenHash && requestFor(state,row,live)?.request===offered.request) {
+    try { outcome=await sendKitReply(live,offered.request,recipient,offered.link); }
+    catch { outcome="uncertain"; }
+   }
+   row.kitAttempt={state:outcome,at:new Date().toISOString()};
+   state.version++;
+   return {status:outcome};
+  });
+ }
+ return {status:"idle"};
+}

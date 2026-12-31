@@ -1,6 +1,7 @@
+import { kitConfig, kitTokenValid } from "@/lib/marine/kit-worker";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { currentActor, readSwitches, StoreBusy } from "@/lib/marine/store";
-import { getAgencias, postAgencias, publicAlianza } from "@/lib/marine/alianzas";
+import { getAgencias, postAgencias, publicAlianza, runKitTick } from "@/lib/marine/alianzas";
 import { getTurnos, postTurnos, readCalendar, pulse, WORKER_SCRIPT } from "@/lib/marine/turnos";
 import { NextRequest } from "next/server";
 import { requireSession, UnauthorizedError } from "@/lib/auth/session";
@@ -16,7 +17,7 @@ function errorResponse(e:unknown){if(e instanceof StoreBusy)return reply({error:
 function section(req:NextRequest) {
   const params = req.nextUrl.searchParams;
   const keys = [...params.keys()];
-  const name = keys.find(k => ["turnos","agencias","calendar","agenda","alianza","worker","pulse"].includes(k));
+  const name = keys.find(k => ["turnos","agencias","calendar","agenda","alianza","worker","pulse","kitTick"].includes(k));
   if (!name) return null;
   if (keys.length !== 1 || (name !== "calendar" && params.get(name) !== "1"))
     throw new MarineError(400,"invalid_query","Consulta no válida.");
@@ -54,7 +55,7 @@ async function specialGet(req:NextRequest,area:string) {
       "X-Content-Type-Options":"nosniff","Vary":"Authorization"}}) : new Response(null,{status:401,headers:{
       ...headers,"WWW-Authenticate":'Basic realm="La Bambola Turnos", charset="UTF-8"',"Vary":"Authorization"}});
   }
-  if (area === "pulse") return reply({},405);
+  if (area === "pulse" || area === "kitTick") return reply({},405);
   const who = await actor(area);
   return reply(area === "turnos" ? await getTurnos(who) : await getAgencias(who));
 }
@@ -63,6 +64,15 @@ async function specialPost(req:NextRequest,area:string) {
   if (area === "calendar" || area === "agenda" || area === "worker") return reply({},405);
   if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
     return reply({},415);
+  if (area === "kitTick") {
+    const config=await kitConfig();
+    if (!config || req.headers.has("origin") || !kitTokenValid(config,req.headers.get("authorization")))
+      return reply({},401);
+    const body=await readBoundedJson(req,32);
+    if (!body || typeof body!=="object" || Array.isArray(body) || Object.keys(body).length)
+      return reply({},400);
+    return reply(await runKitTick(config));
+  }
   if (area === "pulse") {
     const {token} = await readSwitches();
     const match = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.get("authorization") ?? "");
